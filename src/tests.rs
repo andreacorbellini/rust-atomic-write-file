@@ -134,6 +134,28 @@ fn overwrite_existing() -> Result<()> {
 }
 
 #[test]
+fn no_leftovers_when_commit_fails() -> Result<()> {
+    let path = test_directory().join("commit-fails");
+    match fs::remove_dir_all(&path) {
+        Ok(()) => (),
+        Err(ref err) if err.kind() == ErrorKind::NotFound => (),
+        Err(ref err) => panic!("failed to remove test directory {path:?}: {err}"),
+    }
+    fs::create_dir_all(path.join("occupied"))?;
+
+    let mut file = AtomicWriteFile::open(&path)?;
+    file.write_all(b"hello")?;
+    assert!(
+        file.commit().is_err(),
+        "a file cannot replace a directory that is not empty"
+    );
+
+    verify_no_leftovers(&path);
+    fs::remove_dir_all(&path)?;
+    Ok(())
+}
+
+#[test]
 fn concurrency() -> Result<()> {
     let path = test_file("concurrency");
     fs::write(&path, b"initial contents\n")?;
