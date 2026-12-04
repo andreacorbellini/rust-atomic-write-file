@@ -5,6 +5,7 @@ use crate::imp::unix::copy_file_perms;
 use crate::imp::unix::create_temporary_file;
 use crate::imp::unix::remove_temporary_file;
 use crate::imp::unix::rename_temporary_file;
+use crate::imp::unix::rename_temporary_file_noclobber;
 use nix::errno::Errno;
 use nix::fcntl::AtFlags;
 use nix::fcntl::OFlag;
@@ -35,9 +36,13 @@ fn create_unnamed_temporary_file(dir: &Dir, opts: &OpenOptions) -> nix::Result<F
     openat(dir, ".", flags, create_mode).map(File::from)
 }
 
-fn rename_unnamed_temporary_file(dir: &Dir, file: &File, name: &OsStr) -> nix::Result<()> {
+fn proc_fd_path(file: &File) -> OsString {
     let fd = file.as_raw_fd();
-    let src = OsString::from(format!("/proc/self/fd/{fd}"));
+    OsString::from(format!("/proc/self/fd/{fd}"))
+}
+
+fn link_unnamed_temporary_file(dir: &Dir, file: &File, name: &OsStr) -> nix::Result<OsString> {
+    let src = proc_fd_path(file);
     let mut random_name = RandomName::new(name);
 
     let temporary_name = loop {
@@ -61,7 +66,28 @@ fn rename_unnamed_temporary_file(dir: &Dir, file: &File, name: &OsStr) -> nix::R
     // See https://github.com/andreacorbellini/rust-atomic-write-file/issues/6 for more details.
     fdatasync(file)?;
 
+    Ok(temporary_name)
+}
+
+fn rename_unnamed_temporary_file(dir: &Dir, file: &File, name: &OsStr) -> nix::Result<()> {
+    let temporary_name = link_unnamed_temporary_file(dir, file, name)?;
     rename_temporary_file(dir, &temporary_name, name)
+}
+
+fn rename_unnamed_temporary_file_noclobber(
+    dir: &Dir,
+    file: &File,
+    name: &OsStr,
+) -> nix::Result<()> {
+    // `linkat()` never replaces an existing file, so it could link the unnamed temporary file
+    // straight to `name`. That would however expose the file at its final path before the sync
+    // done by `link_unnamed_temporary_file()`.
+    let temporary_name = link_unnamed_temporary_file(dir, file, name)?;
+
+    rename_temporary_file_noclobber(dir, &temporary_name, name).inspect_err(|_| {
+        // `TemporaryFile` does not know about this name, so nothing else would remove it
+        let _ = remove_temporary_file(dir, &temporary_name);
+    })
 }
 
 #[derive(Debug)]
@@ -115,6 +141,16 @@ impl TemporaryFile {
             None => rename_unnamed_temporary_file(&self.dir, &self.file, &self.name)?,
             Some(ref temporary_name) => {
                 rename_temporary_file(&self.dir, temporary_name, &self.name)?
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rename_file_noclobber(&self) -> Result<()> {
+        match self.temporary_name {
+            None => rename_unnamed_temporary_file_noclobber(&self.dir, &self.file, &self.name)?,
+            Some(ref temporary_name) => {
+                rename_temporary_file_noclobber(&self.dir, temporary_name, &self.name)?
             }
         }
         Ok(())

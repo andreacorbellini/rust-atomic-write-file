@@ -4,6 +4,7 @@ use crate::imp::unix::copy_file_perms;
 use crate::imp::unix::create_temporary_file;
 use crate::imp::unix::remove_temporary_file;
 use crate::imp::unix::rename_temporary_file;
+use crate::imp::unix::rename_temporary_file_noclobber;
 use nix::errno::Errno;
 use std::ffi::OsString;
 use std::fs::File;
@@ -45,6 +46,11 @@ impl TemporaryFile {
 
     pub(crate) fn rename_file(&self) -> Result<()> {
         rename_temporary_file(&self.dir, &self.temporary_name, &self.name)?;
+        Ok(())
+    }
+
+    pub(crate) fn rename_file_noclobber(&self) -> Result<()> {
+        rename_temporary_file_noclobber(&self.dir, &self.temporary_name, &self.name)?;
         Ok(())
     }
 
