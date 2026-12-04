@@ -14,6 +14,7 @@ use nix::unistd::Uid;
 use nix::unistd::UnlinkatFlags;
 use nix::unistd::fchown;
 use nix::unistd::fsync;
+use nix::unistd::linkat;
 use nix::unistd::unlinkat;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
@@ -183,6 +184,19 @@ fn create_temporary_file(
 fn rename_temporary_file(dir: &Dir, temporary_name: &OsStr, name: &OsStr) -> nix::Result<()> {
     renameat(dir, temporary_name, dir, name)?;
     fsync(dir)
+}
+
+fn rename_temporary_file_noclobber(
+    dir: &Dir,
+    temporary_name: &OsStr,
+    name: &OsStr,
+) -> nix::Result<()> {
+    // Unlike `renameat()`, `linkat()` never replaces an existing file
+    //
+    // TODO On Linux, use `renameat2()` with `RENAME_NOREPLACE`, so that this also works on
+    // filesystems without hard links (like FAT), where `linkat()` fails with `EPERM`
+    linkat(dir, temporary_name, dir, name, AtFlags::empty())?;
+    remove_temporary_file(dir, temporary_name)
 }
 
 fn remove_temporary_file(dir: &Dir, temporary_name: &OsStr) -> nix::Result<()> {

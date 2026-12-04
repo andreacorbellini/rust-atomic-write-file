@@ -240,7 +240,9 @@ mod tests;
 /// exist.
 ///
 /// `create_new()` is also not provided because there is no way to ensure that a file never exists
-/// from the time an [`AtomicWriteFile`] is opened to the time it is committed.
+/// from the time an [`AtomicWriteFile`] is opened to the time it is committed. To never replace an
+/// existing file, commit with [`CommitOptions::NOCLOBBER`] instead: that check is done at the
+/// time of the commit.
 ///
 /// # Behavior when opening a file that already exists
 ///
@@ -350,6 +352,36 @@ impl Default for OpenOptions {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Options to configure how an [`AtomicWriteFile`] is committed.
+///
+/// Options like [`NOCLOBBER`](CommitOptions::NOCLOBBER) are passed to
+/// [`AtomicWriteFile::commit_with()`]. The default value has no option set, and makes
+/// `commit_with()` behave like [`AtomicWriteFile::commit()`].
+///
+/// See [`AtomicWriteFile::commit_with()`] for an example.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommitOptions {
+    noclobber: bool,
+}
+
+impl CommitOptions {
+    /// Never replace an existing file.
+    ///
+    /// With this option, the commit fails with an error of kind
+    /// [`AlreadyExists`](std::io::ErrorKind::AlreadyExists) if a file (or any other filesystem
+    /// object) exists at the path. The existing file is left untouched, and the new contents are
+    /// discarded.
+    ///
+    /// The check is atomic: if multiple processes race to create the same path, exactly one
+    /// commit succeeds.
+    ///
+    /// **Note:** if the commit fails with any other error, the file may or may not have been
+    /// created, like with [`AtomicWriteFile::commit()`].
+    ///
+    /// By default, an existing file is replaced.
+    pub const NOCLOBBER: Self = Self { noclobber: true };
 }
 
 /// A file whose contents become visible to users only after the file is committed.
@@ -605,16 +637,59 @@ impl AtomicWriteFile {
     /// ```
     #[inline]
     pub fn commit(mut self) -> Result<()> {
-        self._commit()
+        self._commit(CommitOptions::default())
     }
 
-    fn _commit(&mut self) -> Result<()> {
+    /// Saves the contents of this file to its path, with the given options.
+    ///
+    /// This works like [`AtomicWriteFile::commit()`], except that its behavior can be customized
+    /// through [`CommitOptions`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> std::io::Result<()> {
+    /// # let test_dir = option_env!("TEST_DIR").unwrap_or("target/test-files");
+    /// # std::fs::create_dir_all(&test_dir).expect("failed to create test dir");
+    /// # std::env::set_current_dir(test_dir).expect("failed to move to test dir");
+    /// # let _ = std::fs::remove_file("new.txt");
+    /// use std::io::ErrorKind;
+    /// use std::io::Write;
+    /// use atomic_write_file::AtomicWriteFile;
+    /// use atomic_write_file::CommitOptions;
+    ///
+    /// let file = AtomicWriteFile::open("new.txt")?;
+    /// writeln!(&file, "hello")?;
+    /// file.commit_with(CommitOptions::NOCLOBBER)?;
+    ///
+    /// let file = AtomicWriteFile::open("new.txt")?;
+    /// writeln!(&file, "world")?;
+    /// let err = file.commit_with(CommitOptions::NOCLOBBER).unwrap_err();
+    /// assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[inline]
+    pub fn commit_with(mut self, options: CommitOptions) -> Result<()> {
+        self._commit(options)
+    }
+
+    fn _commit(&mut self, options: CommitOptions) -> Result<()> {
         if self.finalized {
             return Ok(());
         }
         self.finalized = true;
         self.sync_all()?;
-        self.temporary_file.rename_file()
+        if options.noclobber {
+            self.temporary_file
+                .rename_file_noclobber()
+                .inspect_err(|_| {
+                    // `finalized` is set, so nothing else would remove a named temporary file
+                    let _ = self.temporary_file.remove_file();
+                })
+        } else {
+            self.temporary_file.rename_file()
+        }
     }
 
     /// Discard the contents of this file, and leave its path unchanged.

@@ -74,6 +74,13 @@ impl TemporaryFile {
         fs::rename(&self.temp_path, &self.dest_path)
     }
 
+    pub(crate) fn rename_file_noclobber(&self) -> Result<()> {
+        // `fs::rename()` has no portable way to refuse replacing an existing file, while
+        // `fs::hard_link()` never replaces.
+        fs::hard_link(&self.temp_path, &self.dest_path)?;
+        self.remove_file()
+    }
+
     pub(crate) fn remove_file(&self) -> Result<()> {
         fs::remove_file(&self.temp_path)
     }

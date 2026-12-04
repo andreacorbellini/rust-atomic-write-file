@@ -2,6 +2,7 @@
 #![allow(clippy::print_stdout)]
 
 use crate::AtomicWriteFile;
+use crate::CommitOptions;
 use std::fs;
 use std::io::ErrorKind;
 use std::io::Read;
@@ -161,6 +162,71 @@ fn concurrency() -> Result<()> {
     }
     assert_eq!(rewind_and_read(&mut file1)?, b"contents written to file1\n");
     assert_eq!(rewind_and_read(&mut file2)?, b"contents written to file2\n");
+
+    Ok(())
+}
+
+#[test]
+fn noclobber_create_new() -> Result<()> {
+    let path = test_file("noclobber-new");
+    assert!(!path.exists());
+
+    let mut file = AtomicWriteFile::open(&path)?;
+    file.write_all(b"hello world\n")?;
+    assert!(!path.exists());
+
+    file.commit_with(CommitOptions::NOCLOBBER)?;
+
+    assert_eq!(fs::read(&path)?, b"hello world\n");
+
+    verify_no_leftovers(path);
+
+    Ok(())
+}
+
+#[test]
+fn noclobber_existing() -> Result<()> {
+    let path = test_file("noclobber-existing");
+    fs::write(&path, b"initial contents\n")?;
+    assert_eq!(fs::read(&path)?, b"initial contents\n");
+
+    let mut file = AtomicWriteFile::open(&path)?;
+    file.write_all(b"hello world\n")?;
+
+    let err = file
+        .commit_with(CommitOptions::NOCLOBBER)
+        .expect_err("commit replaced an existing file");
+    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+
+    assert_eq!(fs::read(&path)?, b"initial contents\n");
+
+    verify_no_leftovers(path);
+
+    Ok(())
+}
+
+#[test]
+fn noclobber_concurrency() -> Result<()> {
+    let path = test_file("noclobber-concurrency");
+
+    let mut file1 = AtomicWriteFile::open(&path)?;
+    let mut file2 = AtomicWriteFile::open(&path)?;
+
+    file1.write_all(b"contents written to file1\n")?;
+    file2.write_all(b"contents written to file2\n")?;
+    assert!(!path.exists());
+
+    file1.commit_with(CommitOptions::NOCLOBBER)?;
+
+    // verify that the second commit does not replace the file created by the first one
+    let err = file2
+        .commit_with(CommitOptions::NOCLOBBER)
+        .expect_err("commit replaced an existing file");
+    assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+
+    assert_eq!(fs::read(&path)?, b"contents written to file1\n");
+
+    verify_no_leftovers(path);
 
     Ok(())
 }
