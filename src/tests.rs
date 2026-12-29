@@ -12,12 +12,21 @@ use std::io::Write;
 use std::panic;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Once;
 
 fn test_directory() -> PathBuf {
     let path = option_env!("TEST_DIR").unwrap_or("target/test-files");
     println!("using test directory: {path:?}");
+
+    static CLEANUP_TEST_DIR: Once = Once::new();
+    CLEANUP_TEST_DIR.call_once(|| match fs::remove_dir_all(path) {
+        Ok(()) => println!("cleaned up test directory"),
+        Err(err) => println!("could not clean up test directory: {err}"),
+    });
+
     fs::create_dir_all(path)
         .unwrap_or_else(|err| panic!("failed to create test directory {path:?}: {err}"));
+
     path.into()
 }
 
@@ -135,12 +144,7 @@ fn overwrite_existing() -> Result<()> {
 
 #[test]
 fn no_leftovers_when_commit_fails() -> Result<()> {
-    let path = test_directory().join("commit-fails");
-    match fs::remove_dir_all(&path) {
-        Ok(()) => (),
-        Err(ref err) if err.kind() == ErrorKind::NotFound => (),
-        Err(ref err) => panic!("failed to remove test directory {path:?}: {err}"),
-    }
+    let path = test_directory().join("not-a-file");
     fs::create_dir_all(path.join("occupied"))?;
 
     let mut file = AtomicWriteFile::open(&path)?;
@@ -151,8 +155,8 @@ fn no_leftovers_when_commit_fails() -> Result<()> {
     );
 
     verify_no_leftovers(&path);
-    fs::remove_dir_all(&path)?;
-    Ok(())
+
+    fs::remove_dir_all(&path)
 }
 
 #[test]

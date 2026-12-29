@@ -59,11 +59,13 @@ fn rename_unnamed_temporary_file(dir: &Dir, file: &File, name: &OsStr) -> nix::R
     // again for safety.
     //
     // See https://github.com/andreacorbellini/rust-atomic-write-file/issues/6 for more details.
-    let result = fdatasync(file).and_then(|()| rename_temporary_file(dir, &temporary_name, name));
-    if result.is_err() {
-        let _ = remove_temporary_file(dir, &temporary_name);
+    match fdatasync(file) {
+        Ok(()) => rename_temporary_file(dir, &temporary_name, name),
+        Err(err) => {
+            let _ = remove_temporary_file(dir, &temporary_name);
+            Err(err)
+        }
     }
-    result
 }
 
 #[derive(Debug)]
