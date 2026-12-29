@@ -12,7 +12,7 @@ qemu=qemu-system-$(uname -m)
 kernel=/boot/vmlinuz-$(uname -r)
 modules=/usr/lib/modules/$(uname -r)
 
-busybox=$(which busybox)
+busybox=
 init_script=init.sh
 
 filesystem_type=ext4
@@ -26,7 +26,7 @@ output=$build_dir/output.txt
 target=$(uname -m)-unknown-linux-gnu
 test_bin=$build_dir/cargo/$target/release/atomic-write-file-test
 
-options=$(getopt --name "$0" --options k:m:f:F: --long kernel:,modules:,filesystem-type:,cargo-features: -- "$@")
+options=$(getopt --name "$0" --options k:m:f:b:F: --long kernel:,modules:,filesystem-type:,busybox:,cargo-features: -- "$@")
 
 eval set -- "$options"
 
@@ -42,6 +42,10 @@ while true; do
       ;;
     -f|--filesystem-type)
       filesystem_type=$2
+      shift 2
+      ;;
+    -b|--busybox)
+      busybox=$2
       shift 2
       ;;
     -F|--cargo-features)
@@ -61,6 +65,24 @@ if [[ $# -ne 0 ]]; then
 fi
 
 cd "$(dirname "$(readlink -f "$0")")"
+
+#
+# Find a statically linked version of BusyBox (if any)
+#
+
+if [[ -z "$busybox" ]]; then
+  for candidate in /usr/bin/busybox /usr/bin/busybox-static; do
+    if readelf -h "$candidate" 2>/dev/null | grep -q 'Type:\s*EXEC'; then
+      busybox="$candidate"
+      break
+    fi
+  done
+
+  if [[ -z "$busybox" ]]; then
+    echo "$0: no statically-linked version of BusyBox found" >&2
+    exit 1
+  fi
+fi
 
 #
 # Compile the test binary running atomic-write-file
