@@ -12,12 +12,21 @@ use std::io::Write;
 use std::panic;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Once;
 
 fn test_directory() -> PathBuf {
     let path = option_env!("TEST_DIR").unwrap_or("target/test-files");
     println!("using test directory: {path:?}");
+
+    static CLEANUP_TEST_DIR: Once = Once::new();
+    CLEANUP_TEST_DIR.call_once(|| match fs::remove_dir_all(path) {
+        Ok(()) => println!("cleaned up test directory"),
+        Err(err) => println!("could not clean up test directory: {err}"),
+    });
+
     fs::create_dir_all(path)
         .unwrap_or_else(|err| panic!("failed to create test directory {path:?}: {err}"));
+
     path.into()
 }
 
@@ -131,6 +140,23 @@ fn overwrite_existing() -> Result<()> {
     verify_no_leftovers(path);
 
     Ok(())
+}
+
+#[test]
+fn no_leftovers_when_commit_fails() -> Result<()> {
+    let path = test_directory().join("not-a-file");
+    fs::create_dir_all(path.join("occupied"))?;
+
+    let mut file = AtomicWriteFile::open(&path)?;
+    file.write_all(b"hello")?;
+    assert!(
+        file.commit().is_err(),
+        "a file cannot replace a directory that is not empty"
+    );
+
+    verify_no_leftovers(&path);
+
+    fs::remove_dir_all(&path)
 }
 
 #[test]

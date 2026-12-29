@@ -612,9 +612,10 @@ impl AtomicWriteFile {
         if self.finalized {
             return Ok(());
         }
-        self.finalized = true;
         self.sync_all()?;
-        self.temporary_file.rename_file()
+        self.temporary_file.rename_file()?;
+        self.finalized = true;
+        Ok(())
     }
 
     /// Discard the contents of this file, and leave its path unchanged.
