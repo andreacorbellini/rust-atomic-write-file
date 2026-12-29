@@ -151,7 +151,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cross
         run: |
-          cargo install --locked cross
+          cargo install cross --locked --git https://github.com/cross-rs/cross
       - name: Build
         run: |
           cross build --target=${{ matrix.target }} --release --verbose
