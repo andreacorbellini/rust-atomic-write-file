@@ -10,7 +10,7 @@ reset=$'\e[0m'
 
 qemu=qemu-system-$(uname -m)
 kernel=/boot/vmlinuz-$(uname -r)
-modules=/usr/lib/modules/$(uname -r)
+modules=/lib/modules/$(uname -r)
 
 busybox=
 init_script=init.sh
@@ -26,20 +26,12 @@ output=$build_dir/output.txt
 target=$(uname -m)-unknown-linux-gnu
 test_bin=$build_dir/cargo/$target/release/atomic-write-file-test
 
-options=$(getopt --name "$0" --options k:m:f:b:F: --long kernel:,modules:,filesystem-type:,busybox:,cargo-features: -- "$@")
+options=$(getopt --name "$0" --options f:b:F: --long filesystem-type:,busybox:,cargo-features: -- "$@")
 
 eval set -- "$options"
 
 while true; do
   case "$1" in
-    -k|--kernel)
-      kernel=$(readlink -f "$2")
-      shift 2
-      ;;
-    -m|--modules)
-      modules=$(readlink -f "$2")
-      shift 2
-      ;;
     -f|--filesystem-type)
       filesystem_type=$2
       shift 2
@@ -91,8 +83,10 @@ fi
 # ship with libc
 #
 
-echo "${status}Compiling${reset} static binary at $test_bin"
-RUSTFLAGS='-C target-feature=+crt-static' CARGO_TARGET_DIR=$build_dir/cargo cargo build --release --features "$cargo_features" --target "$target"
+echo " ${status}Compiling${reset} static binary at $test_bin"
+export RUSTFLAGS='-C target-feature=+crt-static -C relocation-model=static'
+export CARGO_TARGET_DIR=$build_dir/cargo
+cargo build --release --features "$cargo_features" --target "$target"
 
 #
 # Create the root filesystem and put it into an initramfs
@@ -101,10 +95,10 @@ RUSTFLAGS='-C target-feature=+crt-static' CARGO_TARGET_DIR=$build_dir/cargo carg
 # - busybox (to provide /bin/sh and other basic tools)
 # - the test binary
 # - an init script
-# - kernel modules (to support uncommon filesystems like btrfs)
+# - kernel modules (to support non-builtin filesystems like btrfs)
 #
 
-echo "${status}Building${reset} initramfs at $initramfs"
+echo "  ${status}Building${reset} initramfs at $initramfs"
 echo "  Using busybox at $busybox"
 echo "  Using modules at $modules"
 echo "  Using $init_script as /sbin/init"
@@ -133,25 +127,22 @@ cp "$busybox" -t "$initramfs_build_dir/bin"
 
 echo "    ${status}Adding${reset} uncompressed kernel modules"
 
-mkdir -p "$initramfs_build_dir/lib/modules"
-cp -a "$modules" -t "$initramfs_build_dir/lib/modules"
-
 include_mods=( "$filesystem_type" )
+mkdir -p "$initramfs_build_dir/lib/modules/$(uname -r)"
 
 for mod in "${include_mods[@]}"; do
-  while read -r mod_path; do
-    if [[ "$mod_path" = *.ko.gz ]]; then
-      gunzip "$mod_path" -o "$mod_path.uncompressed"
-    elif [[ "$mod_path" = *.ko.xz ]]; then
-      unxz "$mod_path" -o "$mod_path.uncompressed"
-    elif [[ "$mod_path" = *.ko.zst ]]; then
-      unzstd "$mod_path" -o "$mod_path.uncompressed"
-    else
-      continue
-    fi
-    mv "$mod_path.uncompressed" "$mod_path"
-  done < <(modprobe --dirname "$initramfs_build_dir" --show-depends "$mod" | grep ^insmod | cut -d' ' -f2)
+  while read -r mod_src_path; do
+    mod_dst_path=$initramfs_build_dir/lib/modules/$(uname -r)/$(basename "$mod_src_path")
+    case "$mod_src_path" in
+      *.ko.gz)  gunzip -c "$mod_src_path" > "${mod_dst_path%.gz}"  ;;
+      *.ko.xz)  unxz   -c "$mod_src_path" > "${mod_dst_path%.xz}"  ;;
+      *.ko.zst) unzstd -c "$mod_src_path" > "${mod_dst_path%.zst}" ;;
+      *)        cat       "$mod_src_path" > "$mod_dst_path"        ;;
+    esac
+  done < <(modprobe --show-depends "$mod" | grep ^insmod | cut -d' ' -f2)
 done
+
+depmod --basedir="$initramfs_build_dir"
 
 echo "  ${status}Creating${reset} squashfs file"
 
@@ -161,7 +152,7 @@ mksquashfs "$initramfs_build_dir" "$initramfs"
 # Create the filesystem used for testing
 #
 
-echo "${status}Creating${reset} test $filesystem_type filesystem at $testfs"
+echo "  ${status}Creating${reset} test $filesystem_type filesystem at $testfs"
 
 dd if=/dev/zero of="$testfs" bs=1M count=300
 "mkfs.$filesystem_type" "$testfs"
@@ -173,18 +164,20 @@ dd if=/dev/zero of="$testfs" bs=1M count=300
 # panic
 #
 
-echo "${status}Running${reset} virtual machine to write test file"
+echo "   ${status}Running${reset} virtual machine to write test file"
 echo "       Using qemu at $qemu"
 echo "     Using kernel at $kernel"
 echo "  Using initramfs at $initramfs"
 
 "$qemu" \
+  -cpu max -m 4096 \
   -kernel "$kernel" \
   -append "root=/dev/sda ro panic=-1 console=ttyS0 quiet test.fs=$filesystem_type" \
   -drive "index=0,media=disk,format=raw,file=$initramfs" \
   -drive "index=1,media=disk,format=raw,file=$testfs" \
   -no-reboot \
-  -nographic
+  -nographic \
+  | tr -d '\r' | cat -v
 
 #
 # Run the virtual machine, again, to verify the file contents
@@ -200,17 +193,19 @@ echo "     Using kernel at $kernel"
 echo "  Using initramfs at $initramfs"
 
 "$qemu" \
+  -cpu max -m 4096 \
   -kernel "$kernel" \
   -append "root=/dev/sda ro panic=-1 console=ttyS0 quiet test.fs=$filesystem_type test.verify" \
   -drive "index=0,media=disk,format=raw,file=$initramfs" \
   -drive "index=1,media=disk,format=raw,file=$testfs" \
   -no-reboot \
   -nographic \
-  | tee "$output"
+  | tee "$output" \
+  | tr -d '\r' | cat -v
 
 if [[ $(sed -n '/-----/, /-----/p' "$output" | xxd -r) = hello ]]; then
-  echo "${status}Success${reset}"
+  echo "   ${status}Success${reset}"
 else
-  echo "${error}Failure${reset}"
+  echo "   ${error}Failure${reset}"
   exit 1
 fi

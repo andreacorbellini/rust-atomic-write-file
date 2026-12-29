@@ -29,19 +29,18 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 busybox-static
+          sudo apt-get install --no-install-recommends --yes qemu-system-x86 busybox-static
       - name: Install ${{ matrix.fstype }} tools
         run: |
           sudo apt-get update
           case ${{ matrix.fstype }} in
-            btrfs) sudo apt-get install -y btrfs-progs ;;
-            ext*)  sudo apt-get install -y e2fsprogs   ;;
-            xfs)   sudo apt-get install -y xfsprogs    ;;
+            btrfs) sudo apt-get install --no-install-recommends --yes btrfs-progs ;;
+            ext*)  sudo apt-get install --no-install-recommends --yes e2fsprogs   ;;
+            xfs)   sudo apt-get install --no-install-recommends --yes xfsprogs    ;;
           esac
-      - name: Copy current kernel
+      - name: Relax permissions
         run: |
-          sudo cp "/boot/vmlinuz-$(uname -r)" .
-          sudo chmod a+r "vmlinuz-$(uname -r)"
+          sudo chmod +r "/boot/vmlinuz-$(uname -r)"
       - name: Run test
         run: |
-          crash-tests/linux/run-test.sh --kernel="vmlinuz-$(uname -r)" --filesystem-type="${{ matrix.fstype }}" --cargo-features="${{ matrix.features }}"
+          crash-tests/linux/run-test.sh --filesystem-type="${{ matrix.fstype }}" --cargo-features="${{ matrix.features }}"
