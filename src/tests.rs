@@ -149,10 +149,8 @@ fn no_leftovers_when_commit_fails() -> Result<()> {
 
     let mut file = AtomicWriteFile::open(&path)?;
     file.write_all(b"hello")?;
-    assert!(
-        file.commit().is_err(),
-        "a file cannot replace a directory that is not empty"
-    );
+    file.commit()
+        .expect_err("a file cannot replace a directory that is not empty");
 
     verify_no_leftovers(&path);
 
